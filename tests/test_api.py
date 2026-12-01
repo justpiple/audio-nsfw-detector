@@ -66,6 +66,11 @@ def _assert_envelope(body: dict, *, success: bool) -> None:
         assert "code" in body["error"]
 
 
+def _bundled_fingerprint_count() -> int:
+    data = json.loads(Path("export/fingerprints.json").read_text(encoding="utf-8"))
+    return len(data["items"])
+
+
 def _build_unit_settings(
     tmp_path: Path,
     *,
@@ -138,7 +143,7 @@ def test_health_live_ready_and_main_endpoints(client: TestClient):
     assert data["status"] == "ok"
     assert data["models_loaded"] == {"ced_small": True, "clap_audio": True}
     assert set(data["binaries_available"].keys()) == {"ffmpeg", "fpcalc"}
-    assert data["fingerprint_count"] == 8
+    assert data["fingerprint_count"] == _bundled_fingerprint_count()
     assert data["cascade_config"]["fp_similarity_thresh"] == pytest.approx(0.85)
 
 
@@ -292,6 +297,8 @@ def test_predict_and_blacklist_cascade_with_mocked_fpcalc(
         assert b1["data"]["layer"] == "ced_fast"
         assert b1["data"]["ced_score"] == pytest.approx(0.05)
 
+        base_count = _bundled_fingerprint_count()
+
         # Add to blacklist
         r_bl = tc.post(
             "/blacklist",
@@ -303,7 +310,7 @@ def test_predict_and_blacklist_cascade_with_mocked_fpcalc(
         _assert_envelope(bl_body, success=True)
         assert bl_body["data"]["added"] is True
         assert bl_body["data"]["existing_name"] is None
-        assert bl_body["data"]["total_fingerprints"] == 9
+        assert bl_body["data"]["total_fingerprints"] == base_count + 1
 
         # Uploading exact duplicate fingerprint with another name reports honest duplicate metadata
         r_dup = tc.post(
@@ -316,7 +323,7 @@ def test_predict_and_blacklist_cascade_with_mocked_fpcalc(
         assert dup_data["added"] is False
         assert dup_data["name"] == "synthetic_tone"
         assert dup_data["existing_name"] == "synthetic_tone"
-        assert dup_data["total_fingerprints"] == 9
+        assert dup_data["total_fingerprints"] == base_count + 1
 
         # Second predict: should immediately block at Layer 1 (fpcalc)
         r2 = tc.post("/predict", files={"file": ("tone.wav", io.BytesIO(wav_bytes), "audio/wav")})
@@ -397,18 +404,20 @@ def test_predict_auto_blacklist_and_blacklist_crud(tmp_path: Path, monkeypatch: 
         assert d2["matched"] == bl_name
         assert d2["auto_blacklisted"] is False
 
+        base_count = _bundled_fingerprint_count()
+
         # List blacklist contains the auto-blacklisted entry
         r_list = tc.get("/blacklist")
         assert r_list.status_code == 200
         list_data = r_list.json()["data"]
-        assert list_data["total_fingerprints"] == 9
+        assert list_data["total_fingerprints"] == base_count + 1
         assert any(item["name"] == bl_name for item in list_data["items"])
 
         # Delete the auto-blacklisted entry
         r_del = tc.delete(f"/blacklist/{bl_name}")
         assert r_del.status_code == 200
         assert r_del.json()["data"]["removed"] is True
-        assert r_del.json()["data"]["total_fingerprints"] == 8
+        assert r_del.json()["data"]["total_fingerprints"] == base_count
 
         # Deleting a non-existent entry returns 404 envelope
         r_del_404 = tc.delete("/blacklist/non_existent_entry")
@@ -436,7 +445,10 @@ def test_predict_auto_blacklist_skips_when_allowed_or_short_fp(
         assert r_allow.status_code == 200
         assert r_allow.json()["data"]["decision"] == "allow"
         assert r_allow.json()["data"]["auto_blacklisted"] is False
-        assert tc.get("/blacklist").json()["data"]["total_fingerprints"] == 8
+        assert (
+            tc.get("/blacklist").json()["data"]["total_fingerprints"]
+            == _bundled_fingerprint_count()
+        )
 
         # Blocked short clip with empty/short fp should NOT crash and auto_blacklisted=False
         monkeypatch.setattr("app.inference.extract_fpcalc", lambda *a, **kw: (0.8, [1, 2]))

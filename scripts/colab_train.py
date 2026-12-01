@@ -653,36 +653,35 @@ def evaluate_cv(
     _, clap_fp, clap_fn, _ = confusion_matrix(y_active, clap_preds_arr, labels=[0, 1]).ravel()
 
     ext_fpr: dict[str, dict[str, Any]] = {}
-    if subset_indices is None:
-        for grp in ("id_speech", "hard_neg_nonverbal", "esc50"):
-            idxs = [i for i in ext_neg_idx if extra_train_records[i].group == grp]
-            if not idxs:
-                continue
-            ced_f = sum(1 for i in idxs if oof_ced_ext_neg[i] >= 0.5)
-            clap_f = sum(1 for i in idxs if oof_clap_ext_neg[i] >= 0.5)
-            cas_f = sum(
-                1
-                for i in idxs
-                if _cascade_decide(
-                    oof_ced_ext_neg[i],
-                    oof_clap_ext_neg[i],
-                    ced_allow,
-                    ced_block,
-                    w_ced,
-                    w_clap,
-                    ens_thresh,
-                )[0]
-                == 1
-            )
-            ext_fpr[grp] = {
-                "total": len(idxs),
-                "ced_fp": ced_f,
-                "ced_fpr": round(ced_f / len(idxs), 4),
-                "clap_fp": clap_f,
-                "clap_fpr": round(clap_f / len(idxs), 4),
-                "cascade_fp": cas_f,
-                "cascade_fpr": round(cas_f / len(idxs), 4),
-            }
+    for grp in ("id_speech", "hard_neg_nonverbal", "esc50"):
+        idxs = [i for i in ext_neg_idx if extra_train_records[i].group == grp]
+        if not idxs:
+            continue
+        ced_f = sum(1 for i in idxs if oof_ced_ext_neg[i] >= 0.5)
+        clap_f = sum(1 for i in idxs if oof_clap_ext_neg[i] >= 0.5)
+        cas_f = sum(
+            1
+            for i in idxs
+            if _cascade_decide(
+                oof_ced_ext_neg[i],
+                oof_clap_ext_neg[i],
+                ced_allow,
+                ced_block,
+                w_ced,
+                w_clap,
+                ens_thresh,
+            )[0]
+            == 1
+        )
+        ext_fpr[grp] = {
+            "total": len(idxs),
+            "ced_fp": ced_f,
+            "ced_fpr": round(ced_f / len(idxs), 4),
+            "clap_fp": clap_f,
+            "clap_fpr": round(clap_f / len(idxs), 4),
+            "cascade_fp": cas_f,
+            "cascade_fpr": round(cas_f / len(idxs), 4),
+        }
 
     return {
         "in_domain_ced_auc": round(float(roc_auc_score(y_active, oof_ced_seed)), 4),
@@ -715,15 +714,17 @@ def evaluate_cv(
     }
 
 
-def _rank_key(item: dict[str, Any]) -> tuple[float, float, float, float]:
+def _rank_key(item: dict[str, Any]) -> tuple[float, float, float, float, float]:
     m = item["metrics"]
     id_fpr = m["external_fpr"].get("id_speech", {}).get("cascade_fpr", 0.0)
     nv_fpr = m["external_fpr"].get("hard_neg_nonverbal", {}).get("cascade_fpr", 0.0)
+    esc_fpr = m["external_fpr"].get("esc50", {}).get("cascade_fpr", 0.0)
     return (
+        -round(id_fpr + nv_fpr + esc_fpr, 4),
         m["in_domain_cascade_f1"],
-        -(id_fpr + nv_fpr),
+        m["in_domain_ens_pr_auc"],
         m["in_domain_ens_auc"],
-        -m["in_domain_cascade_fp"],
+        -float(m["in_domain_cascade_fp"]),
     )
 
 
@@ -755,7 +756,7 @@ def run_nested_cv(
     outer_aucs: list[float] = []
     for tr_idx, val_idx in outer_cv.split(seed_records, y_seed, groups=seed_groups):
         best_cfg = None
-        best_inner_score = (-1.0, -1.0)
+        best_inner_score: tuple[float, ...] | None = None
         for cfg in candidate_configs:
             _, inc_ext_pos, use_aug, c_val, ced_a, ced_b, ens_t = cfg
             m_in = evaluate_cv(
@@ -777,8 +778,8 @@ def run_nested_cv(
                 n_splits=3,
                 subset_indices=tr_idx,
             )
-            sc_tuple = (m_in["in_domain_cascade_f1"], m_in["in_domain_ens_auc"])
-            if sc_tuple > best_inner_score:
+            sc_tuple = _rank_key({"metrics": m_in})
+            if best_inner_score is None or sc_tuple > best_inner_score:
                 best_inner_score = sc_tuple
                 best_cfg = cfg
 

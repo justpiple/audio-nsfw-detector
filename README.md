@@ -18,9 +18,9 @@ flowchart TD
     B -->|Valid audio| C["Layer 1: Chromaprint (fpcalc -raw -json -length 15)"]
     C -->|"Sliding 32-bit Hamming >= 0.85"| Z1["BLOCK (layer: fpcalc)"]
     C -->|No match| D["Layer 2: Trim Silence -> 16 kHz -> CED-Small ONNX"]
-    D -->|"p_ced < 0.25"| Z2["ALLOW (layer: ced_fast)"]
-    D -->|"p_ced >= 0.85"| Z3["BLOCK (layer: ced_fast)"]
-    D -->|"Gray zone: 0.25 <= p_ced < 0.85"| E["Layer 3: CLAP ONNX (48 kHz) + 50:50 Weighted Ensemble"]
+    D -->|"p_ced < 0.20"| Z2["ALLOW (layer: ced_fast)"]
+    D -->|"p_ced >= 0.80"| Z3["BLOCK (layer: ced_fast)"]
+    D -->|"Gray zone: 0.20 <= p_ced < 0.80"| E["Layer 3: CLAP ONNX (48 kHz) + 50:50 Weighted Ensemble"]
     E -->|"0.5 * p_clap + 0.5 * p_ced >= 0.50"| Z4["BLOCK (layer: cascade)"]
     E -->|"0.5 * p_clap + 0.5 * p_ced < 0.50"| Z5["ALLOW (layer: cascade)"]
     Z3 -->|"auto_blacklist=true & len(fp) >= 8"| F["Atomic append to fingerprints.json"]
@@ -28,9 +28,9 @@ flowchart TD
 ```
 
 1. **Single-Pass Media Decode ([`app/audio.py`](app/audio.py))**: Extracts mono 48 kHz PCM WAV capped at `MAX_AUDIO_SECONDS` (default `15s`) in one `ffmpeg` shot. Muted videos/GIFs with no audio track get an instant pass (`decision: "allow"`, `layer: "no_audio"`).
-2. **Layer 1 — Acoustic Fingerprinting ([`app/fingerprint.py`](app/fingerprint.py))**: Runs `fpcalc` and computes sliding 32-bit bitwise Hamming similarity against [`export/fingerprints.json`](export/fingerprints.json) (`min_overlap = 8`). Anything `>= 0.85` gets insta-yeeted (`decision: "block"`) before the neural models even wake up. Ultra-short clips (`< ~1.5s`) can't produce 8 Chromaprint subfingerprints (`8/13` positive seed clips are indexed), so they just fall through to Layer 2.
-3. **Layer 2 — Fast Classifier (`ced_small.onnx` @ 16 kHz)**: Trims dead air (`|x| > 0.01`, min `0.5s` active), clamps duration to `1s–15s`, polyphase-resamples `48 kHz -> 16 kHz`, builds HTK 64-bin log-Mel spectrograms (`AmplitudeToDB(top_db=120)`), and scores the 384-d embedding via a calibrated `StandardScaler` + `LogisticRegression` head in [`export/classifier.json`](export/classifier.json). Clips `> 10s` (`CED_MAX_FRAMES = 1000`) are sliced into 50%-overlapping 10s windows and max-pooled so sneaky audio at the end doesn't slip past.
-4. **Layer 3 — Gray-Zone Backup (`clap_audio.onnx` @ 48 kHz)**: Only called in when `CED-Small` is unsure (`0.25 <= p_ced < 0.85`). Repeat-pads/windows to 10s (`480,000` samples), computes Slaney 64-bin log-Mel spectrograms (`50–14000 Hz`), scores the 512-d embedding, and settles it with `0.5 * p_clap + 0.5 * p_ced >= 0.50`.
+2. **Layer 1 — Acoustic Fingerprinting ([`app/fingerprint.py`](app/fingerprint.py))**: Runs `fpcalc` and computes sliding 32-bit bitwise Hamming similarity against [`export/fingerprints.json`](export/fingerprints.json) (`min_overlap = 8`). Anything `>= 0.85` gets insta-yeeted (`decision: "block"`) before the neural models even wake up. Ultra-short clips (`< ~1.5s`) can't produce 8 Chromaprint subfingerprints (`9/15` positive seed clips are indexed), so they just fall through to Layer 2.
+3. **Layer 2 — Fast Classifier (`ced_small.onnx` @ 16 kHz)**: Trims dead air (`|x| > 0.01`, min `0.5s` active), clamps duration to `1s–15s`, polyphase-resamples `48 kHz -> 16 kHz`, builds HTK 64-bin log-Mel spectrograms (`AmplitudeToDB(top_db=120)`), and scores the 384-d embedding via a `StandardScaler` + `LogisticRegression` head in [`export/classifier.json`](export/classifier.json). Clips `> 10s` (`CED_MAX_FRAMES = 1000`) are sliced into 50%-overlapping 10s windows and max-pooled so sneaky audio at the end doesn't slip past.
+4. **Layer 3 — Gray-Zone Backup (`clap_audio.onnx` @ 48 kHz)**: Only called in when `CED-Small` is unsure (`0.20 <= p_ced < 0.80`). Repeat-pads/windows to 10s (`480,000` samples), computes Slaney 64-bin log-Mel spectrograms (`50–14000 Hz`), scores the 512-d embedding, and settles it with `0.5 * p_clap + 0.5 * p_ced >= 0.50`.
 
 ---
 
@@ -152,21 +152,23 @@ Unbans an entry by `name` from the in-memory index and writes atomically to `exp
 
 ## Model Training & Validation Metrics
 
-The bundled linear probes in [`export/classifier.json`](export/classifier.json) (`version: 2`, `C = 0.25`) were trained and evaluated via [`scripts/colab_train.py`](scripts/colab_train.py) using strict anti-leakage 5-fold Stratified Cross-Validation (augmentations applied strictly inside training folds so we don't accidentally cheat on our own metrics):
+The bundled linear probes in [`export/classifier.json`](export/classifier.json) (`version: 3`, `C = 0.1`, per-window `max_prob` MIL training matching production inference) were trained and evaluated via [`scripts/colab_train.py`](scripts/colab_train.py) using strict anti-leakage 5-fold `StratifiedGroupKFold` + Nested Cross-Validation (Chromaprint acoustic grouping + augmentations applied strictly inside training folds):
 
-- **In-Domain Seed Clips:** `13` positive (disruptive/NSFW/soundboard clips) + `14` negative (normal compressed voice notes, laughter, borderline safe clips), plus `39` in-fold codec/gain augmentations (`libopus` 16–24 kbps) on positive training splits.
+- **In-Domain Seed Clips:** `15` positive (disruptive/NSFW/soundboard clips, `29` total acoustic groups across `31` clips) + `16` negative (normal compressed voice notes, laughter, borderline safe clips), plus `45` in-fold codec/gain augmentations (`libopus` 16–24 kbps) on positive training splits.
 - **Indonesian Speech Negatives (`70` clips):** Sampled from [`google/fleurs`](https://huggingface.co/datasets/google/fleurs) (`id_id`), crushed through `libopus 24 kbps`.
 - **Nonverbal Hard Negatives (`156` clips):** Laughing, crying, screaming, coughing, sneezing, yawning, and sighing from [`deeplyinc/Nonverbal-Vocalization-Dataset`](https://github.com/deeplyinc/Nonverbal-Vocalization-Dataset), [`lmms-lab-audio/vocalsound`](https://huggingface.co/datasets/lmms-lab-audio/vocalsound), and [`maxF6YsK/non_speech_human_sounds`](https://huggingface.co/datasets/maxF6YsK/non_speech_human_sounds), transcoded via `libopus 24 kbps` so normal human noises don't trigger false alarms.
 - **Environmental / SFX Negatives (`60` clips):** Sampled from [`ashraq/esc50`](https://huggingface.co/datasets/ashraq/esc50), transcoded via `libopus 24 kbps`.
-- **Ablation Lesson Learned:** Mixing in external studio-quality _moaning_ clips as positives actually _hurt_ CV performance—turns out crisp studio recordings made the model worse on crusty, low-bitrate WhatsApp voice notes compared to codec-aligned in-fold augmentation.
+- **Ablation Lesson Learned:** Mixing in external studio-quality _moaning_ clips as positives increased false positives on external nonverbal/ESC-50 negatives (`6/286` vs `0/286`) and lowered Nested CV generalization (`0.6914` vs `0.8044` F1) compared to codec-aligned in-fold augmentation.
 
 ### Out-of-Fold Cross-Validation Summary ([`export/eval_report.json`](export/eval_report.json))
 
 | Strategy                      | In-Domain AUC | In-Domain PR-AUC | In-Domain F1 |     Prec / Rec      |  FP / FN  | Indonesian Speech FPR (70) | Nonverbal FPR (156) | ESC-50 FPR (60) | CLAP Trigger Rate |
 | :---------------------------- | :-----------: | :--------------: | :----------: | :-----------------: | :-------: | :------------------------: | :-----------------: | :-------------: | :---------------: |
-| `CED-Small` only (`0.50`)     |    0.8132     |        —         |    0.7407    |          —          |   4 / 3   |        0.0% (0/70)         |    0.64% (1/156)    |   0.0% (0/60)   |        0%         |
-| `CLAP Audio` only (`0.50`)    |    0.8626     |        —         |    0.7500    |          —          |   2 / 4   |        0.0% (0/70)         |    1.28% (2/156)    |  3.33% (2/60)   |       100%        |
-| **3-Layer ML Cascade (`v2`)** |  **0.8462**   |    **0.8703**    |  **0.8333**  | **0.9091 / 0.7692** | **1 / 3** |      **0.0% (0/70)**       |  **0.0% (0/156)**   | **0.0% (0/60)** |    **37.04%**     |
+| `CED-Small` only (`0.50`)     |    0.7542     |        —         |    0.6923    |          —          |   2 / 6   |        0.0% (0/70)         |    1.28% (2/156)    |   0.0% (0/60)   |        0%         |
+| `CLAP Audio` only (`0.50`)    |    0.8583     |        —         |    0.7857    |          —          |   2 / 4   |        0.0% (0/70)         |    1.28% (2/156)    |  5.00% (3/60)   |       100%        |
+| **3-Layer ML Cascade (`v3`)** |  **0.8417**   |    **0.8786**    |  **0.7857**  | **0.8462 / 0.7333** | **2 / 4** |      **0.0% (0/70)**       |  **0.0% (0/156)**   | **0.0% (0/60)** |    **45.16%**     |
+
+> **Nested CV (5-fold outer / 3-fold inner):** `F1 = 0.8044 ± 0.2472`, `AUC = 0.9225 ± 0.0950`. All `4` out-of-fold false negatives in the neural cascade have usable Chromaprint lengths (`>= 9` subfingerprints) and are indexed in [`export/fingerprints.json`](export/fingerprints.json) for Layer 1 matching.
 
 ### Measured Runtime Footprint (ONNX Runtime CPU, `OMP_NUM_THREADS=2`, 10s Audio)
 
