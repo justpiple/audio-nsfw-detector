@@ -36,11 +36,23 @@ flowchart TD
 
 ## Quick Start (Docker Compose)
 
-1. Export the two ONNX encoders into `export/` (excluded from Git because GitHub caps files at 100 MB; exports straight from HuggingFace or pulls pre-built URLs via `--ced-url` / `--clap-url`):
+1. **Get the ONNX encoders** — Choose **one** of these options:
+
+   **Option A: Use pre-exported binaries (recommended — fast)**  
+   Download `ced_small.onnx` and `clap_audio.onnx` from the [latest release](https://github.com/justpiple/audio-nsfw-detector/releases) and place them in `export/`:
+   ```bash
+   mkdir -p export
+   # Download from GitHub releases
+   curl -L -o export/ced_small.onnx   https://github.com/justpiple/audio-nsfw-detector/releases/latest/download/ced_small.onnx
+   curl -L -o export/clap_audio.onnx  https://github.com/justpiple/audio-nsfw-detector/releases/latest/download/clap_audio.onnx
+   ```
+
+   **Option B: Export from HuggingFace (takes ~10–15 min, needs GPU for speed)**  
    ```bash
    python3 scripts/export_models.py --export-dir ./export
    ```
-   > Exporting from HuggingFace needs `torch`, `transformers`, `onnx`, and `onnxruntime`. Once `export/ced_small.onnx` and `export/clap_audio.onnx` are sitting on disk, the runtime container only touches `requirements.txt`.
+   > Exporting needs `torch`, `transformers`, `onnx`, and `onnxruntime`. Once both ONNX files are on disk, the runtime container only uses `requirements.txt`.
+
 2. Copy the env template, spin up Docker, and check if it's alive:
    ```bash
    cp .env.example .env
