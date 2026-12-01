@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Generic, List, Literal, Optional, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, Field
 
@@ -13,7 +13,7 @@ class ErrorDetail(BaseModel):
     """Structured error payload for failed API requests."""
 
     code: str
-    details: Optional[Any] = None
+    details: Any | None = None
 
 
 class ResponseMeta(BaseModel):
@@ -29,8 +29,8 @@ class ApiResponse(BaseModel, Generic[T]):
 
     success: bool
     message: str
-    data: Optional[T] = None
-    error: Optional[ErrorDetail] = None
+    data: T | None = None
+    error: ErrorDetail | None = None
     meta: ResponseMeta
 
 
@@ -45,17 +45,31 @@ class CascadeConfig(BaseModel):
     fp_similarity_thresh: float
 
 
+class LivenessData(BaseModel):
+    """Liveness probe response."""
+
+    status: Literal["alive"]
+
+
+class ReadinessData(BaseModel):
+    """Readiness probe response."""
+
+    status: Literal["ready", "not_ready"]
+    models_loaded: dict[str, bool]
+    binaries_available: dict[str, bool] = Field(default_factory=dict)
+
+
 class HealthData(BaseModel):
     """Service readiness, model status, fingerprint count, and cascade config."""
 
-    status: Literal["ok"]
-    models_loaded: Dict[str, bool]
-    binaries_available: Dict[str, bool] = Field(default_factory=dict)
+    status: Literal["ok", "degraded"]
+    models_loaded: dict[str, bool]
+    binaries_available: dict[str, bool] = Field(default_factory=dict)
     fingerprint_count: int
     cascade_config: CascadeConfig
     max_upload_mb: float
-    classifier_version: Optional[int] = None
-    classifier_exported_at: Optional[str] = None
+    classifier_version: int | None = None
+    classifier_exported_at: str | None = None
 
 
 class PredictData(BaseModel):
@@ -64,12 +78,12 @@ class PredictData(BaseModel):
     decision: Literal["allow", "block"]
     score: float
     layer: Literal["no_audio", "fpcalc", "ced_fast", "cascade"]
-    ced_score: Optional[float] = None
-    clap_score: Optional[float] = None
-    matched: Optional[str] = None
-    fp_similarity: Optional[float] = None
+    ced_score: float | None = None
+    clap_score: float | None = None
+    matched: str | None = None
+    fp_similarity: float | None = None
     auto_blacklisted: bool = False
-    auto_blacklist_name: Optional[str] = None
+    auto_blacklist_name: str | None = None
     latency_ms: float
 
 
@@ -80,6 +94,8 @@ class BlacklistData(BaseModel):
     duration: float
     fingerprint_length: int
     total_fingerprints: int
+    added: bool = True
+    existing_name: str | None = None
 
 
 class BlacklistEntry(BaseModel):
@@ -94,7 +110,7 @@ class BlacklistListData(BaseModel):
     """List of all blacklisted fingerprint summaries."""
 
     total_fingerprints: int
-    items: List[BlacklistEntry]
+    items: list[BlacklistEntry]
 
 
 class BlacklistDeleteData(BaseModel):

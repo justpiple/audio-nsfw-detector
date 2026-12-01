@@ -11,7 +11,6 @@ import logging
 import subprocess
 from functools import lru_cache
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 from scipy.io import wavfile
@@ -24,7 +23,11 @@ CED_SAMPLE_RATE = 16000
 CLAP_MAX_SAMPLES = 480000  # 10s * 48 kHz
 
 
-def _normalize_pcm(data: np.ndarray) -> np.ndarray:
+class AudioDecoderUnavailableError(RuntimeError):
+    """Raised when the ffmpeg system binary cannot be executed."""
+
+
+def normalize_pcm(data: np.ndarray) -> np.ndarray:
     """Convert raw wavfile array to 1D mono float32 in [-1.0, 1.0]."""
     if data.ndim > 1:
         data = data.mean(axis=1)
@@ -41,14 +44,19 @@ def _normalize_pcm(data: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(np.clip(wav, -1.0, 1.0), dtype=np.float32)
 
 
+def _normalize_pcm(data: np.ndarray) -> np.ndarray:
+    return normalize_pcm(data)
+
+
 def extract_audio_48k(
     input_path: Path,
     output_wav_path: Path,
     max_seconds: int = 15,
-) -> Optional[np.ndarray]:
+) -> np.ndarray | None:
     """Extract mono 48 kHz WAV (capped at max_seconds) via single-pass ffmpeg.
 
     Returns None when the media contains no valid audio stream or decoding fails.
+    Raises AudioDecoderUnavailableError if ffmpeg cannot be spawned.
     """
     try:
         conv = subprocess.run(
@@ -79,6 +87,12 @@ def extract_audio_48k(
             timeout=20,
             check=False,
         )
+    except FileNotFoundError as exc:
+        logger.error("ffmpeg binary not found on PATH")
+        raise AudioDecoderUnavailableError("ffmpeg binary not found on PATH") from exc
+    except OSError as exc:
+        logger.error("Failed to execute ffmpeg", extra={"error": str(exc)})
+        raise AudioDecoderUnavailableError(f"Failed to execute ffmpeg: {exc}") from exc
     except subprocess.TimeoutExpired:
         logger.warning("ffmpeg audio extraction timed out", extra={"input_path": str(input_path)})
         return None
@@ -103,7 +117,7 @@ def extract_audio_48k(
     if sr != CLAP_SAMPLE_RATE or data.size == 0:
         return None
 
-    wav = _normalize_pcm(data)
+    wav = normalize_pcm(data)
     if wav.size == 0:
         return None
     return wav
@@ -145,11 +159,17 @@ def resample_48k_to_16k(wav_48k: np.ndarray) -> np.ndarray:
 
 
 def _hz_to_mel_htk(freq: np.ndarray | float) -> np.ndarray:
-    return np.asarray(2595.0 * np.log10(1.0 + np.asarray(freq, dtype=np.float64) / 700.0), dtype=np.float64)
+    return np.asarray(
+        2595.0 * np.log10(1.0 + np.asarray(freq, dtype=np.float64) / 700.0),
+        dtype=np.float64,
+    )
 
 
 def _mel_to_hz_htk(mels: np.ndarray | float) -> np.ndarray:
-    return np.asarray(700.0 * (10.0 ** (np.asarray(mels, dtype=np.float64) / 2595.0) - 1.0), dtype=np.float64)
+    return np.asarray(
+        700.0 * (10.0 ** (np.asarray(mels, dtype=np.float64) / 2595.0) - 1.0),
+        dtype=np.float64,
+    )
 
 
 def _hz_to_mel_slaney(freq: np.ndarray | float) -> np.ndarray:
@@ -159,7 +179,11 @@ def _hz_to_mel_slaney(freq: np.ndarray | float) -> np.ndarray:
     logstep = np.log(6.4) / 27.0
     mels = 3.0 * f / 200.0
     mask = f >= min_log_hz
-    mels = np.where(mask, min_log_mel + np.log(np.maximum(f, min_log_hz) / min_log_hz) / logstep, mels)
+    mels = np.where(
+        mask,
+        min_log_mel + np.log(np.maximum(f, min_log_hz) / min_log_hz) / logstep,
+        mels,
+    )
     return mels
 
 
@@ -181,7 +205,7 @@ def _build_mel_filterbank(
     f_min: float,
     f_max: float,
     mel_scale: str,
-    norm: Optional[str],
+    norm: str | None,
 ) -> np.ndarray:
     """Build triangular Mel filterbank matrix of shape (n_fft // 2 + 1, n_mels)."""
     n_freqs = n_fft // 2 + 1
@@ -210,13 +234,13 @@ def _build_mel_filterbank(
     elif norm is not None:
         raise ValueError(f"Unsupported norm: {norm}")
 
-    return fb.astype(np.float32)
+    return np.asarray(fb, dtype=np.float32)
 
 
 @lru_cache(maxsize=4)
 def _hann_window(win_length: int) -> np.ndarray:
     # Periodic Hann window matches torch.hann_window(win_length, periodic=True)
-    return windows.hann(win_length, sym=False).astype(np.float32)
+    return np.asarray(windows.hann(win_length, sym=False), dtype=np.float32)
 
 
 @lru_cache(maxsize=1)
@@ -258,18 +282,11 @@ def _stft_power(x: np.ndarray, n_fft: int, hop_length: int, win_length: int) -> 
     )
     x_pad = np.ascontiguousarray(padded, dtype=np.float32)
 
-    n_frames = 1 + (x_pad.size - n_fft) // hop_length
-    strides = (x_pad.strides[0] * hop_length, x_pad.strides[0])
-    frames = np.lib.stride_tricks.as_strided(
-        x_pad,
-        shape=(n_frames, n_fft),
-        strides=strides,
-        writeable=False,
-    )
+    frames = np.lib.stride_tricks.sliding_window_view(x_pad, window_shape=n_fft)[::hop_length]
     window = _hann_window(win_length)
     spec = np.fft.rfft(frames * window, n=n_fft, axis=1)
     power = spec.real * spec.real + spec.imag * spec.imag
-    return power.astype(np.float32, copy=False)
+    return np.asarray(power, dtype=np.float32)
 
 
 def extract_ced_features(wav_16k: np.ndarray) -> np.ndarray:
@@ -306,7 +323,9 @@ def extract_clap_features(wav_48k: np.ndarray) -> np.ndarray:
         if n_repeat > 1:
             wav = np.tile(wav, n_repeat)
         if wav.size < CLAP_MAX_SAMPLES:
-            wav = np.pad(wav, (0, CLAP_MAX_SAMPLES - wav.size), mode="constant", constant_values=0.0)
+            wav = np.pad(
+                wav, (0, CLAP_MAX_SAMPLES - wav.size), mode="constant", constant_values=0.0
+            )
 
     power_spec = _stft_power(wav, n_fft=1024, hop_length=480, win_length=1024)  # (1001, 513)
     mel_spec = power_spec @ _clap_mel_fb()  # (1001, 64)

@@ -5,11 +5,13 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import subprocess
 import tempfile
 import threading
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any
 
 import numpy as np
 
@@ -19,6 +21,16 @@ MIN_FP_OVERLAP = 8
 
 # Fast 256-entry popcount lookup table for 32-bit XOR Hamming distance
 _POPCOUNT_LUT = np.array([bin(i).count("1") for i in range(256)], dtype=np.uint8)
+_UNSAFE_NAME_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
+
+
+def sanitize_entry_name(raw_name: str | None, fallback: str = "unnamed") -> str:
+    """Normalize a blacklist entry name so it is safe for URL path routing and JSON keys."""
+    candidate = (raw_name or "").strip()
+    if not candidate:
+        return fallback
+    cleaned = _UNSAFE_NAME_CHARS.sub("_", candidate).strip("._")
+    return cleaned[:128] or fallback
 
 
 def compute_fp_similarity(
@@ -61,7 +73,7 @@ def compute_fp_similarity(
     return float(best_sim)
 
 
-def extract_fpcalc(audio_path: Path, length_seconds: int = 15) -> Tuple[float, List[int]]:
+def extract_fpcalc(audio_path: Path, length_seconds: int = 15) -> tuple[float, list[int]]:
     """Run `fpcalc -raw -json -length <length_seconds>` and return (duration, fingerprint)."""
     try:
         proc = subprocess.run(
@@ -73,6 +85,9 @@ def extract_fpcalc(audio_path: Path, length_seconds: int = 15) -> Tuple[float, L
         )
     except FileNotFoundError:
         logger.warning("fpcalc binary not found on PATH; skipping Layer 1 fingerprinting")
+        return 0.0, []
+    except OSError as exc:
+        logger.warning("Failed to execute fpcalc", extra={"error": str(exc)})
         return 0.0, []
     except subprocess.TimeoutExpired:
         logger.warning("fpcalc timed out", extra={"audio_path": str(audio_path)})
@@ -104,12 +119,15 @@ class FingerprintStore:
         self._path = path
         self._lock = threading.Lock()
         self._version = 1
-        self._items: List[Dict[str, Any]] = []
+        self._items: list[dict[str, Any]] = []
         self._load()
 
     def _load(self) -> None:
         if not self._path.exists():
-            logger.warning("Fingerprints file not found, starting empty", extra={"path": str(self._path)})
+            logger.warning(
+                "Fingerprints file not found, starting empty",
+                extra={"path": str(self._path)},
+            )
             return
         with self._path.open("r", encoding="utf-8") as fh:
             data = json.load(fh)
@@ -128,7 +146,7 @@ class FingerprintStore:
         with self._lock:
             return len(self._items)
 
-    def list_entries(self) -> List[Dict[str, Any]]:
+    def list_entries(self) -> list[dict[str, Any]]:
         """Return lightweight metadata for all blacklisted fingerprints."""
         with self._lock:
             return [
@@ -140,7 +158,7 @@ class FingerprintStore:
                 for item in self._items
             ]
 
-    def match(self, query_fp: Sequence[int], threshold: float) -> Tuple[Optional[str], float]:
+    def match(self, query_fp: Sequence[int], threshold: float) -> tuple[str | None, float]:
         """Find best matching fingerprint. Returns (matched_name_or_None, best_similarity)."""
         if not query_fp:
             return None, 0.0
@@ -148,7 +166,7 @@ class FingerprintStore:
         with self._lock:
             snapshot = list(self._items)
 
-        best_name: Optional[str] = None
+        best_name: str | None = None
         best_sim = 0.0
         for item in snapshot:
             sim = compute_fp_similarity(query_fp, item["fingerprint"])
@@ -166,10 +184,10 @@ class FingerprintStore:
         duration: float,
         fingerprint: Sequence[int],
         upsert_by_name: bool = True,
-    ) -> Tuple[int, bool]:
+    ) -> tuple[int, bool, str]:
         """Insert or update a fingerprint atomically, skipping exact fingerprint duplicates.
 
-        Returns (total_fingerprints, added_or_updated).
+        Returns (total_fingerprints, added_or_updated, stored_name).
         """
         fp_norm = [int(x) & 0xFFFFFFFF for x in fingerprint]
         entry = {
@@ -180,7 +198,7 @@ class FingerprintStore:
         with self._lock:
             for existing in self._items:
                 if existing["fingerprint"] == fp_norm:
-                    return len(self._items), False
+                    return len(self._items), False, str(existing["name"])
 
             prev_items = list(self._items)
             if upsert_by_name:
@@ -192,11 +210,11 @@ class FingerprintStore:
             except Exception:
                 self._items = prev_items
                 raise
-            return len(self._items), True
+            return len(self._items), True, name
 
     def add_and_persist(self, name: str, duration: float, fingerprint: Sequence[int]) -> int:
         """Append or upsert a fingerprint under lock and persist atomically to disk."""
-        total, _ = self.add_unique_and_persist(
+        total, _, _ = self.add_unique_and_persist(
             name=name,
             duration=duration,
             fingerprint=fingerprint,
@@ -204,7 +222,7 @@ class FingerprintStore:
         )
         return total
 
-    def remove_and_persist(self, name: str) -> Tuple[bool, int]:
+    def remove_and_persist(self, name: str) -> tuple[bool, int]:
         """Remove entries matching `name` under lock and persist atomically.
 
         Returns (removed, total_remaining).
@@ -223,7 +241,7 @@ class FingerprintStore:
                 raise
             return True, len(self._items)
 
-    def _write_atomic(self, payload: Dict[str, Any]) -> None:
+    def _write_atomic(self, payload: dict[str, Any]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp_name = tempfile.mkstemp(
             prefix=".fingerprints.",

@@ -27,11 +27,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements-dev.txt
 
+      - name: Check formatting with ruff
+        run: ruff format --check app scripts tests
+
       - name: Lint with ruff
         run: ruff check app scripts tests
 
       - name: Type-check with mypy
-        run: mypy app
+        run: mypy app scripts
 
       - name: Run unit & API tests
-        run: pytest -v
+        run: pytest -v -m "not integration"

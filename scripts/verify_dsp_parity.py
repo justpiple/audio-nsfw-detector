@@ -25,8 +25,12 @@ from app.audio import (  # noqa: E402
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Verify NumPy DSP vs HuggingFace feature extractors.")
-    parser.add_argument("--tol", type=float, default=1e-4, help="Maximum allowed absolute difference")
+    parser = argparse.ArgumentParser(
+        description="Verify NumPy DSP vs HuggingFace feature extractors."
+    )
+    parser.add_argument(
+        "--tol", type=float, default=1e-4, help="Maximum allowed absolute difference"
+    )
     args = parser.parse_args()
 
     from transformers import AutoFeatureExtractor, ClapProcessor
@@ -44,10 +48,14 @@ def main() -> None:
         ced_diff = float(np.max(np.abs(np_ced - hf_ced)))
 
         np_clap = extract_clap_features(wav_48k)
-        hf_clap = clap_proc(audio=wav_48k, sampling_rate=48000, return_tensors="np")["input_features"]
+        hf_clap = clap_proc(audio=wav_48k, sampling_rate=48000, return_tensors="np")[
+            "input_features"
+        ]
         clap_diff = float(np.max(np.abs(np_clap - hf_clap)))
 
-        print(f"seconds={seconds:4.1f} | ced_max_diff={ced_diff:.3e} | clap_max_diff={clap_diff:.3e}")
+        print(
+            f"seconds={seconds:4.1f} | ced_max_diff={ced_diff:.3e} | clap_max_diff={clap_diff:.3e}"
+        )
         assert ced_diff <= args.tol, f"CED parity drift exceeded tol: {ced_diff}"
         assert clap_diff <= args.tol, f"CLAP parity drift exceeded tol: {clap_diff}"
 

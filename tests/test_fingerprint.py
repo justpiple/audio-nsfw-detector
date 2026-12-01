@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from app.fingerprint import FingerprintStore, compute_fp_similarity
+from app.fingerprint import FingerprintStore, compute_fp_similarity, sanitize_entry_name
 
 
 def test_exact_match_similarity():
@@ -93,16 +93,25 @@ def test_fingerprint_store_dedup_list_and_remove(tmp_path: Path):
     fp1 = [100 + i for i in range(10)]
     fp2 = [900 + i for i in range(12)]
 
-    total, added = store.add_unique_and_persist("clip_a.wav", duration=2.0, fingerprint=fp1)
-    assert (total, added) == (1, True)
+    total, added, stored_name = store.add_unique_and_persist(
+        "clip_a.wav", duration=2.0, fingerprint=fp1
+    )
+    assert (total, added, stored_name) == (1, True, "clip_a.wav")
 
     # Identical fingerprint with a different name should be skipped as duplicate
-    total_dup, added_dup = store.add_unique_and_persist("clip_a_copy.wav", duration=2.0, fingerprint=fp1)
-    assert (total_dup, added_dup) == (1, False)
+    total_dup, added_dup, stored_dup = store.add_unique_and_persist(
+        "clip_a_copy.wav", duration=2.0, fingerprint=fp1
+    )
+    assert (total_dup, added_dup, stored_dup) == (1, False, "clip_a.wav")
 
     # Second distinct clip
-    total2, added2 = store.add_unique_and_persist("clip_b.wav", duration=3.5, fingerprint=fp2)
-    assert (total2, added2) == (2, True)
+    total2, added2, stored2 = store.add_unique_and_persist(
+        "clip_b.wav", duration=3.5, fingerprint=fp2
+    )
+    assert (total2, added2, stored2) == (2, True, "clip_b.wav")
+
+    assert sanitize_entry_name("../../evil?clip#1.wav") == "evil_clip_1.wav"
+    assert sanitize_entry_name("   ") == "unnamed"
 
     entries = store.list_entries()
     assert [e["name"] for e in entries] == ["clip_a.wav", "clip_b.wav"]

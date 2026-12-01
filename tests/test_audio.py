@@ -1,4 +1,4 @@
-"""Unit tests for audio trimming, resampling, and ONNX feature extraction shapes."""
+"""Unit tests for audio trimming, resampling, PCM normalization, and ONNX feature shapes."""
 
 from __future__ import annotations
 
@@ -13,12 +13,29 @@ import pytest
 from app.audio import (
     CED_SAMPLE_RATE,
     CLAP_SAMPLE_RATE,
+    AudioDecoderUnavailableError,
     extract_audio_48k,
     extract_ced_features,
     extract_clap_features,
+    normalize_pcm,
     resample_48k_to_16k,
     trim_and_clamp_48k,
 )
+
+
+def test_normalize_pcm_handles_dtypes_and_stereo():
+    stereo_int16 = np.array([[16384, -16384], [32767, 32767]], dtype=np.int16)
+    out = normalize_pcm(stereo_int16)
+    assert out.dtype == np.float32
+    assert out.shape == (2,)
+    assert out[0] == pytest.approx(0.0, abs=1e-4)
+    assert out[1] == pytest.approx(32767.0 / 32768.0, abs=1e-4)
+
+    uint8_pcm = np.array([0, 128, 255], dtype=np.uint8)
+    out_u8 = normalize_pcm(uint8_pcm)
+    assert out_u8[0] == pytest.approx(-1.0)
+    assert out_u8[1] == pytest.approx(0.0)
+    assert out_u8[2] == pytest.approx(127.0 / 128.0)
 
 
 def test_trim_and_clamp_removes_leading_trailing_silence():
@@ -28,7 +45,6 @@ def test_trim_and_clamp_removes_leading_trailing_silence():
     tail = np.zeros(int(1.5 * sr), dtype=np.float32)
 
     out = trim_and_clamp_48k(np.concatenate([lead, active, tail]), sr=sr)
-    # Active span is ~1.0s (48000 samples), minus zero crossings at exact start/end
     assert 47000 <= out.size <= 48000
 
 
@@ -50,7 +66,7 @@ def test_resample_48k_to_16k_ratio():
     assert wav_16k.shape == (16000 * 3,)
 
 
-@pytest.mark.parametrize("seconds,expected_frames", [(1, 101), (5, 501), (15, 1501)])
+@pytest.mark.parametrize(("seconds", "expected_frames"), [(1, 101), (5, 501), (15, 1501)])
 def test_ced_feature_shape_and_dtype(seconds: int, expected_frames: int):
     wav_16k = 0.1 * np.sin(
         2.0 * np.pi * 440.0 * np.arange(CED_SAMPLE_RATE * seconds) / CED_SAMPLE_RATE
@@ -70,26 +86,6 @@ def test_clap_feature_shape_and_dtype(seconds: int):
     assert feats.dtype == np.float32
     assert feats.shape == (1, 1, 1001, 64)
     assert np.isfinite(feats).all()
-
-
-def test_onnx_sessions_accept_extracted_features():
-    ced_path = Path("export/ced_small.onnx")
-    clap_path = Path("export/clap_audio.onnx")
-    if not ced_path.exists() or not clap_path.exists():
-        pytest.skip("ONNX export files not present")
-
-    wav_48k = 0.2 * np.sin(
-        2.0 * np.pi * 440.0 * np.arange(CLAP_SAMPLE_RATE * 2) / CLAP_SAMPLE_RATE
-    ).astype(np.float32)
-    wav_16k = resample_48k_to_16k(wav_48k)
-
-    ced_sess = ort.InferenceSession(str(ced_path), providers=["CPUExecutionProvider"])
-    ced_out = ced_sess.run(None, {ced_sess.get_inputs()[0].name: extract_ced_features(wav_16k)})[0]
-    assert ced_out.shape == (1, 384)
-
-    clap_sess = ort.InferenceSession(str(clap_path), providers=["CPUExecutionProvider"])
-    clap_out = clap_sess.run(None, {clap_sess.get_inputs()[0].name: extract_clap_features(wav_48k)})[0]
-    assert clap_out.shape == (1, 512)
 
 
 def test_extract_audio_48k_single_pass_and_invalid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -117,7 +113,38 @@ def test_extract_audio_48k_single_pass_and_invalid(tmp_path: Path, monkeypatch: 
     monkeypatch.setattr("app.audio.subprocess.run", _raise_timeout)
     assert extract_audio_48k(src_wav, tmp_path / "timeout_out.wav") is None
 
+    def _raise_missing(*args, **kwargs):
+        raise FileNotFoundError("ffmpeg")
 
+    monkeypatch.setattr("app.audio.subprocess.run", _raise_missing)
+    with pytest.raises(AudioDecoderUnavailableError):
+        extract_audio_48k(src_wav, tmp_path / "missing_out.wav")
+
+
+@pytest.mark.integration
+def test_onnx_sessions_accept_extracted_features():
+    ced_path = Path("export/ced_small.onnx")
+    clap_path = Path("export/clap_audio.onnx")
+    if not ced_path.exists() or not clap_path.exists():
+        pytest.skip("ONNX export files not present")
+
+    wav_48k = 0.2 * np.sin(
+        2.0 * np.pi * 440.0 * np.arange(CLAP_SAMPLE_RATE * 2) / CLAP_SAMPLE_RATE
+    ).astype(np.float32)
+    wav_16k = resample_48k_to_16k(wav_48k)
+
+    ced_sess = ort.InferenceSession(str(ced_path), providers=["CPUExecutionProvider"])
+    ced_out = ced_sess.run(None, {ced_sess.get_inputs()[0].name: extract_ced_features(wav_16k)})[0]
+    assert ced_out.shape == (1, 384)
+
+    clap_sess = ort.InferenceSession(str(clap_path), providers=["CPUExecutionProvider"])
+    clap_out = clap_sess.run(
+        None, {clap_sess.get_inputs()[0].name: extract_clap_features(wav_48k)}
+    )[0]
+    assert clap_out.shape == (1, 512)
+
+
+@pytest.mark.integration
 def test_pipeline_scores_15s_audio_without_onnx_shape_error():
     from app.config import Settings
     from app.inference import AudioModerationPipeline
@@ -128,6 +155,7 @@ def test_pipeline_scores_15s_audio_without_onnx_shape_error():
 
     settings = Settings(
         export_dir=export_src,
+        defaults_dir=export_src,
         ced_model_path=export_src / "ced_small.onnx",
         clap_model_path=export_src / "clap_audio.onnx",
         classifier_path=export_src / "classifier.json",
@@ -137,6 +165,7 @@ def test_pipeline_scores_15s_audio_without_onnx_shape_error():
         max_audio_seconds=15,
         ort_threads=2,
         log_level="INFO",
+        auto_download_models=False,
     )
     pipeline = AudioModerationPipeline(settings)
 

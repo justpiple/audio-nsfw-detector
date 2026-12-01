@@ -4,14 +4,28 @@ services:
       context: .
       dockerfile: Dockerfile
     container_name: audio-nsfw-detector
+    # Intentionally no host `ports:` mapping so the service stays private inside
+    # Docker networks. Other containers on the same or shared external network
+    # reach http://audio-nsfw-detector:8000 via internal Docker DNS.
+    expose:
+      - "8000"
     volumes:
-      - ./export:/app/export
+      - model_cache:/app/export
+      - blacklist_data:/app/data
     environment:
       - EXPORT_DIR=/app/export
+      - DEFAULTS_DIR=/app/defaults
+      - FINGERPRINTS_PATH=/app/data/fingerprints.json
+      - AUTO_DOWNLOAD_MODELS=${AUTO_DOWNLOAD_MODELS:-true}
+      - CED_MODEL_URL=${CED_MODEL_URL:-https://github.com/justpiple/audio-nsfw-detector/releases/download/v1.0.0/ced_small.onnx}
+      - CLAP_MODEL_URL=${CLAP_MODEL_URL:-https://github.com/justpiple/audio-nsfw-detector/releases/download/v1.0.0/clap_audio.onnx}
+      - CED_MODEL_SHA256=${CED_MODEL_SHA256:-}
+      - CLAP_MODEL_SHA256=${CLAP_MODEL_SHA256:-}
       - FP_SIMILARITY_THRESH=${FP_SIMILARITY_THRESH:-0.85}
       - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-5}
       - MAX_AUDIO_SECONDS=${MAX_AUDIO_SECONDS:-15}
       - MAX_CONCURRENT_JOBS=${MAX_CONCURRENT_JOBS:-2}
+      - JOB_QUEUE_TIMEOUT_SECONDS=${JOB_QUEUE_TIMEOUT_SECONDS:-15}
       - CORS_ORIGINS=${CORS_ORIGINS:-}
       - OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
@@ -21,3 +35,7 @@ services:
           memory: 1g
           cpus: "2.0"
     restart: unless-stopped
+
+volumes:
+  model_cache:
+  blacklist_data:

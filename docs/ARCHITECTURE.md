@@ -52,6 +52,6 @@ flowchart TD
 
 ## 4. Concurrency & Resource Model
 
-* **Non-blocking Event Loop:** FastAPI `async def` routes handle async multipart streaming, then acquire `asyncio.Semaphore(MAX_CONCURRENT_JOBS)` and execute CPU/subprocess work inside `starlette.concurrency.run_in_threadpool`. Health checks remain responsive while inference runs.
-* **Per-Model Session Locks:** Separate `threading.Lock` guards (`_ced_lock`, `_clap_lock`) serialize calls into each ONNX Runtime session without blocking the other encoder.
-* **Single-Worker Process Model:** Container deployments use `--workers 1` with `OMP_NUM_THREADS=2` so the two ONNX sessions are loaded once into RAM (~278 MB idle, ~379 MB peak during inference). Running multiple Uvicorn workers multiplies model memory linearly and is discouraged inside <= 1.5 GB containers.
+* **Non-blocking Event Loop:** FastAPI `async def` routes handle async multipart streaming, then acquire `asyncio.Semaphore(MAX_CONCURRENT_JOBS)` with a bounded timeout (`JOB_QUEUE_TIMEOUT_SECONDS`, returning `503` under burst saturation) and execute CPU/subprocess work inside `starlette.concurrency.run_in_threadpool`. Health checks (`/health/live`, `/health/ready`, `/health`) remain responsive while inference runs.
+* **Per-Model Session Locks & Warmup:** Separate `threading.Lock` guards (`_ced_lock`, `_clap_lock`) serialize calls into each ONNX Runtime session without blocking the other encoder, and a startup `warmup()` pass avoids first-request cold-start spikes.
+* **Auto-Bootstrap & Single-Worker Process Model:** Container startup runs `python -m app.bootstrap` to seed default JSON artifacts and atomically download missing ONNX encoders with SHA-256 verification. Deployments use `--workers 1` with `OMP_NUM_THREADS=2` (capped to container CPU quota) so the two ONNX sessions are loaded once into RAM (~278 MB idle, ~379 MB peak during inference).

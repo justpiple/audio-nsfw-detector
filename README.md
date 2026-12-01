@@ -36,29 +36,28 @@ flowchart TD
 
 ## Quick Start (Docker Compose)
 
-1. **Get the ONNX encoders** — Choose **one** of these options:
+1. **Zero-Manual Model Bootstrap:**
+   By default, the Docker image bundles `export/classifier.json` and `export/fingerprints.json` in `/app/defaults/` and automatically downloads `ced_small.onnx` (~82 MB) and `clap_audio.onnx` (~111 MB) from [GitHub Releases](https://github.com/justpiple/audio-nsfw-detector/releases/tag/v1.0.0) into the persistent `model_cache` volume on first startup (`AUTO_DOWNLOAD_MODELS=true`), verifying SHA-256 checksums automatically.
 
-   **Option A: Use pre-exported binaries (recommended — fast)**  
-   Download `ced_small.onnx` and `clap_audio.onnx` from the [latest release](https://github.com/justpiple/audio-nsfw-detector/releases) and place them in `export/`:
-   ```bash
-   mkdir -p export
-   # Download from GitHub releases
-   curl -L -o export/ced_small.onnx   https://github.com/justpiple/audio-nsfw-detector/releases/latest/download/ced_small.onnx
-   curl -L -o export/clap_audio.onnx  https://github.com/justpiple/audio-nsfw-detector/releases/latest/download/clap_audio.onnx
-   ```
+   - **Optional — Pre-populate or export locally:**
+     ```bash
+     python3 scripts/export_models.py --export-dir ./export
+     ```
+     > Exporting from HuggingFace needs `torch`, `transformers`, `onnx`, and `onnxruntime`. Once exported, the runtime container only uses `requirements.txt`.
 
-   **Option B: Export from HuggingFace (takes ~10–15 min, needs GPU for speed)**  
-   ```bash
-   python3 scripts/export_models.py --export-dir ./export
-   ```
-   > Exporting needs `torch`, `transformers`, `onnx`, and `onnxruntime`. Once both ONNX files are on disk, the runtime container only uses `requirements.txt`.
+2. **Internal Container Networking (No Host Ports Published):**
+   `docker-compose.yml` intentionally omits host `ports:` and uses `expose: ["8000"]` so the service stays private inside Docker networks:
+   - **Same Compose stack:** Other services call `http://audio-nsfw-detector:8000/predict` via Docker internal DNS.
+   - **Separate stacks / external network:** Attach both services to a shared external Docker network (or enable your orchestrator's shared network option) and call `http://audio-nsfw-detector:8000/predict`.
 
-2. Copy the env template, spin up Docker, and check if it's alive:
+3. **Run & Verify:**
    ```bash
    cp .env.example .env
    docker compose up -d --build
-   curl -s http://127.0.0.1:8000/health | python3 -m json.tool
+   # Verify internally without exposing port 8000 to the host:
+   docker compose exec audio-nsfw-detector python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/health').read().decode())"
    ```
+   *(For temporary local host access during debugging, run `docker compose run --rm -p 127.0.0.1:8000:8000 audio-nsfw-detector`.)*
 
 ---
 
@@ -66,20 +65,26 @@ flowchart TD
 
 All runtime knobs live in environment variables (see [`.env.example`](.env.example)):
 
-| Variable                | Default                                | Description                                                                                           |
-| :---------------------- | :------------------------------------- | :---------------------------------------------------------------------------------------------------- |
-| `EXPORT_DIR`            | `export` (`Dockerfile`: `/app/export`) | Directory containing `ced_small.onnx`, `clap_audio.onnx`, `classifier.json`, and `fingerprints.json`. |
-| `FP_SIMILARITY_THRESH`  | `0.85`                                 | Minimum sliding Hamming similarity (`0.0–1.0`) for a Layer 1 `fpcalc` block.                          |
-| `MAX_UPLOAD_MB`         | `5`                                    | Maximum upload size in MB (`413 PAYLOAD_TOO_LARGE` if someone tries sending a whole mixtape).         |
-| `MAX_AUDIO_SECONDS`     | `15`                                   | Maximum decoded audio duration passed to `ffmpeg` and `fpcalc`.                                       |
-| `MAX_CONCURRENT_JOBS`   | `2`                                    | Async semaphore limit for concurrent inference/decoding jobs.                                         |
-| `OMP_NUM_THREADS`       | `2`                                    | Intra-op thread count for ONNX Runtime CPU sessions.                                                  |
-| `LOG_LEVEL`             | `INFO`                                 | Structured JSON log level.                                                                            |
-| `CORS_ORIGINS`          | _(empty)_                              | Comma-separated allowed CORS origins (disabled when empty).                                           |
-| `CED_ALLOW_THRESH`      | _(from `classifier.json`)_             | Optional override for fast-allow cutoff (`p_ced < thresh`).                                           |
-| `CED_BLOCK_THRESH`      | _(from `classifier.json`)_             | Optional override for fast-block cutoff (`p_ced >= thresh`).                                          |
-| `ENSEMBLE_BLOCK_THRESH` | _(from `classifier.json`)_             | Optional override for Layer 3 weighted ensemble block cutoff.                                         |
-| `W_CED` / `W_CLAP`      | _(from `classifier.json`)_             | Optional overrides for Layer 3 ensemble weights.                                                      |
+| Variable                    | Default                                | Description                                                                                           |
+| :-------------------------- | :------------------------------------- | :---------------------------------------------------------------------------------------------------- |
+| `EXPORT_DIR`                | `export` (`Dockerfile`: `/app/export`) | Directory containing `ced_small.onnx`, `clap_audio.onnx`, and `classifier.json`.                      |
+| `DEFAULTS_DIR`              | `/app/defaults`                        | Bundled image directory used to seed missing JSON artifacts into empty volumes.                       |
+| `FINGERPRINTS_PATH`         | `<EXPORT_DIR>/fingerprints.json` (`Dockerfile`: `/app/data/fingerprints.json`) | Path to writable Layer 1 blacklist JSON store.                                   |
+| `AUTO_DOWNLOAD_MODELS`      | `true`                                 | Automatically download missing ONNX models on startup with atomic write + SHA-256 verification.       |
+| `CED_MODEL_URL` / `CLAP_MODEL_URL` | Release `v1.0.0` URLs           | Source URLs for automatic model downloads.                                                            |
+| `CED_MODEL_SHA256` / `CLAP_MODEL_SHA256` | Release `v1.0.0` SHA-256    | Optional SHA-256 overrides for custom model URLs.                                                     |
+| `FP_SIMILARITY_THRESH`      | `0.85`                                 | Minimum sliding Hamming similarity (`0.0–1.0`) for a Layer 1 `fpcalc` block.                          |
+| `MAX_UPLOAD_MB`             | `5`                                    | Maximum upload size in MB (`413 PAYLOAD_TOO_LARGE` if someone tries sending a whole mixtape).         |
+| `MAX_AUDIO_SECONDS`         | `15`                                   | Maximum decoded audio duration passed to `ffmpeg` and `fpcalc`.                                       |
+| `MAX_CONCURRENT_JOBS`       | `2`                                    | Async semaphore limit for concurrent inference/decoding jobs.                                         |
+| `JOB_QUEUE_TIMEOUT_SECONDS` | `15`                                   | Max wait time for a concurrency slot before returning `503 SERVICE_UNAVAILABLE`.                      |
+| `OMP_NUM_THREADS`           | `2`                                    | Intra-op thread count for ONNX Runtime CPU sessions (capped to container CPU quota).                  |
+| `LOG_LEVEL`                 | `INFO`                                 | Structured JSON log level (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`).                          |
+| `CORS_ORIGINS`              | _(empty)_                              | Comma-separated allowed CORS origins (disabled when empty).                                           |
+| `CED_ALLOW_THRESH`          | _(from `classifier.json`)_             | Optional override for fast-allow cutoff (`p_ced < thresh`).                                           |
+| `CED_BLOCK_THRESH`          | _(from `classifier.json`)_             | Optional override for fast-block cutoff (`p_ced >= thresh`).                                          |
+| `ENSEMBLE_BLOCK_THRESH`     | _(from `classifier.json`)_             | Optional override for Layer 3 weighted ensemble block cutoff.                                         |
+| `W_CED` / `W_CLAP`          | _(from `classifier.json`)_             | Optional overrides for Layer 3 ensemble weights.                                                      |
 
 ---
 
@@ -87,9 +92,11 @@ All runtime knobs live in environment variables (see [`.env.example`](.env.examp
 
 Every endpoint replies with a clean `ApiResponse[T]` envelope (`success`, `message`, `data`, `error`, `meta`) and echoes `X-Request-ID`. Errors (`404`, `413`, `422`, `500`) return `success: false`, `data: null`, and `error: { "code": "...", "details": ... }`.
 
-### `GET /health`
+### `GET /health`, `GET /health/live`, `GET /health/ready`
 
-Reports service readiness, loaded ONNX sessions, system binary checks (`ffmpeg`, `fpcalc`), active fingerprint count, classifier metadata (`classifier_version`, `classifier_exported_at`), and active cascade thresholds.
+- `GET /health/live`: Lightweight liveness probe (`200`).
+- `GET /health/ready`: Readiness probe returning `503` if ONNX sessions or `ffmpeg` are unavailable.
+- `GET /health`: Reports service status (`ok` / `degraded`), loaded ONNX sessions, system binary checks (`ffmpeg`, `fpcalc`), active fingerprint count, classifier metadata, and active cascade thresholds.
 
 ### `POST /predict`
 
@@ -176,10 +183,11 @@ The bundled linear probes in [`export/classifier.json`](export/classifier.json) 
 Install `ffmpeg` and `chromaprint` (`fpcalc`) on your machine, then grab the dev deps and run the checks:
 
 ```bash
-pip install -r requirements-dev.txt
-pytest -v
-ruff check app scripts tests
-mypy app
+uv sync
+uv run pytest -v
+uv run ruff format --check app scripts tests
+uv run ruff check app scripts tests
+uv run mypy app scripts
 ```
 
 ### Training Custom Linear Probes (CPU)
