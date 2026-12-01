@@ -1,0 +1,23 @@
+services:
+  audio-nsfw-detector:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: audio-nsfw-detector
+    volumes:
+      - ./export:/app/export
+    environment:
+      - EXPORT_DIR=/app/export
+      - FP_SIMILARITY_THRESH=${FP_SIMILARITY_THRESH:-0.85}
+      - MAX_UPLOAD_MB=${MAX_UPLOAD_MB:-5}
+      - MAX_AUDIO_SECONDS=${MAX_AUDIO_SECONDS:-15}
+      - MAX_CONCURRENT_JOBS=${MAX_CONCURRENT_JOBS:-2}
+      - CORS_ORIGINS=${CORS_ORIGINS:-}
+      - OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+          cpus: "2.0"
+    restart: unless-stopped

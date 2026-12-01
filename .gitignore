@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Environment & OS
+.env
+.DS_Store
+
+# Large exported ONNX models (exceed GitHub 100 MB file limit)
+export/*.onnx
+export/ced_preprocessor/
+export/clap_preprocessor/
