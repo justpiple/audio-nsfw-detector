@@ -15,6 +15,9 @@ services:
     environment:
       - EXPORT_DIR=/app/export
       - DEFAULTS_DIR=/app/defaults
+      # Read the image-bundled classifier.json so Coolify/Compose redeploys pick up retrained probes
+      # without being shadowed by the persistent model_cache volume.
+      - CLASSIFIER_PATH=${CLASSIFIER_PATH:-/app/defaults/classifier.json}
       - FINGERPRINTS_PATH=/app/data/fingerprints.json
       - AUTO_DOWNLOAD_MODELS=${AUTO_DOWNLOAD_MODELS:-true}
       - CED_MODEL_URL=${CED_MODEL_URL:-https://github.com/justpiple/audio-nsfw-detector/releases/download/v1.0.0/ced_small.onnx}
